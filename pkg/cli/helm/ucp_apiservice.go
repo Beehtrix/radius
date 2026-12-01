@@ -710,18 +710,8 @@ func ucpAPIServiceProblem(ctx context.Context, client dynamic.Interface, namespa
 		if problem := foreignUCPAPIServiceProblem(apiService, namespace, radiusReleaseName); problem != "" {
 			return problem, nil
 		}
-		name, _, _ := unstructured.NestedString(apiService.Object, "spec", "service", "name")
-		port, found, err := unstructured.NestedInt64(apiService.Object, "spec", "service", "port")
-		if name != "ucp" || err != nil || (found && port != 443) {
-			return "it does not route to the UCP Service on its aggregation port", nil
-		}
-		a := apiService.GetAnnotations()
-		if a[injectCAFromSecretAnnotation] != ucpAPIServerTrustSource(namespace) || a["cert-manager.io/inject-ca-from"] != "" || a["cert-manager.io/inject-apiserver-ca"] == "true" {
-			return "its injection source is not exclusively the selected BYO trust Secret", nil
-		}
-		skip, _, err := unstructured.NestedBool(apiService.Object, "spec", "insecureSkipTLSVerify")
-		if skip || err != nil {
-			return "it does not verify UCP against the selected CA", nil
+		if problem := byoUCPAPIServiceWiringProblem(apiService, namespace); problem != "" {
+			return problem, nil
 		}
 		data, err := base64.StdEncoding.DecodeString(caBundle)
 		if err != nil {
@@ -743,6 +733,25 @@ func ucpAPIServiceProblem(ctx context.Context, client dynamic.Interface, namespa
 		return fmt.Sprintf("it is not Available (%s: %s)", available.reason, available.message), nil
 	}
 	return "", nil
+}
+
+// byoUCPAPIServiceWiringProblem describes why a BYO UCP APIService would not verify UCP using the selected trust
+// Secret, or returns "". It checks the route, injection source and TLS verification, not the injected CA bundle.
+func byoUCPAPIServiceWiringProblem(apiService *unstructured.Unstructured, namespace string) string {
+	name, _, _ := unstructured.NestedString(apiService.Object, "spec", "service", "name")
+	port, found, err := unstructured.NestedInt64(apiService.Object, "spec", "service", "port")
+	if name != "ucp" || err != nil || (found && port != 443) {
+		return "it does not route to the UCP Service on its aggregation port"
+	}
+	a := apiService.GetAnnotations()
+	if a[injectCAFromSecretAnnotation] != ucpAPIServerTrustSource(namespace) || a["cert-manager.io/inject-ca-from"] != "" || a["cert-manager.io/inject-apiserver-ca"] == "true" {
+		return "its injection source is not exclusively the selected BYO trust Secret"
+	}
+	skip, _, err := unstructured.NestedBool(apiService.Object, "spec", "insecureSkipTLSVerify")
+	if skip || err != nil {
+		return "it does not verify UCP against the selected CA"
+	}
+	return ""
 }
 
 // ucpAPIServiceDiagnostics tells the user where to look when the UCP APIService does not become usable.
