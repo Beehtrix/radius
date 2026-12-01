@@ -112,7 +112,7 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 		for _, state := range []string{"unchanged", "different-bundle", "different-issuer", "different-rendered-trust", "pending", "earlier-changed-attempt", "foreign-apiservice", "rerouted-apiservice"} {
 			for _, action := range []string{"retry", "rollback"} {
 				t.Run(mode+"/"+state+"/"+action, func(t *testing.T) {
-					bundle := newTestCA(t, "operator").pem
+					bundle, key, _ := testSigningCA(t, nil, nil, nil, nil)
 					certificates := map[string]any{"mode": mode, "caBundle": string(bundle)}
 					if mode == "caSecret" {
 						certificates["caSecret"] = "operator-ca"
@@ -168,6 +168,9 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 					}
 					client := NewMockHelmClient(gomock.NewController(t))
 					impl := newStageCluster(t, apiService, true).impl(client)
+					impl.newCertificateClient = func(string) (kubernetes.Interface, error) {
+						return kubefake.NewClientset(caTLSSecret("operator-ca", bundle, key)), nil
+					}
 					var err error
 					if action == "retry" {
 						client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
@@ -176,7 +179,7 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 								return "", false, errors.New("recovery render reached")
 							})
 					} else {
-						err = impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, history, 1)
+						err = impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, nil, history, 1)
 					}
 					switch state {
 					case "unchanged":
@@ -201,14 +204,14 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 			t.Run(mode+"/"+representation, func(t *testing.T) {
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
-				ca := newTestCA(t, "operator")
+				bundle, key, _ := testSigningCA(t, nil, nil, nil, nil)
 				certificates := nestedValue(f.values, "global", "rbac", "certificates").(map[string]any)
-				certificates["mode"], certificates["caBundle"] = mode, string(ca.pem)
+				certificates["mode"], certificates["caBundle"] = mode, string(bundle)
 				if mode == "caSecret" {
 					delete(certificates, "issuerRef")
 					certificates["caSecret"] = "operator-ca"
 				}
-				stored := ca.pem
+				stored := bundle
 				switch representation {
 				case "no-final-newline":
 					stored = []byte(strings.TrimRight(string(stored), "\n"))
@@ -258,7 +261,10 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 						impl := newStageCluster(t, nil, true).impl(client)
 						var err error
 						if action == "rollback" {
-							err = impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, history, 1)
+							impl.newCertificateClient = func(string) (kubernetes.Interface, error) {
+								return kubefake.NewClientset(caTLSSecret("operator-ca", bundle, key)), nil
+							}
+							err = impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, nil, history, 1)
 						} else {
 							client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
 							err = impl.stageInstalledUCPAPIServerCA(t.Context(), NewDefaultClusterOptions(), "test", nil,
@@ -459,11 +465,11 @@ func Test_waitForRolledBackUCPAPIService(t *testing.T) {
 	ucpAPIServiceTimeout, ucpAPIServicePollInterval = 50*time.Millisecond, 10*time.Millisecond
 	t.Cleanup(func() { ucpAPIServiceTimeout, ucpAPIServicePollInterval = timeout, interval })
 
-	chart := loadStageTestChart(t)
 	history := []*releasev1.Release{
-		{Version: 1, Chart: chart, Config: map[string]any{}},
-		{Version: 2, Chart: chart, Config: map[string]any{"global": map[string]any{"rbac": map[string]any{"enabled": true}}}},
+		{Version: 1, Chart: certificateTestChart(t)},
+		{Version: 2, Chart: certificateTestChart(t)},
 	}
+	setValue(history[1].Chart.Values, true, "global", "rbac", "enabled")
 	impl := &Impl{
 		newUCPAPIServerTrustClient: uninstallTrustClient,
 		newCertManagerDynamicClient: func(string) (dynamic.Interface, error) {
