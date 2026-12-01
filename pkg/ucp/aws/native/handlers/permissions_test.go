@@ -53,6 +53,8 @@ var iamPrefixes = map[string]string{
 	"medialive":                "medialive",
 	"neptune":                  "rds",
 	"rds":                      "rds",
+	"redshift":                 "redshift",
+	"redshiftserverless":       "redshift-serverless",
 	"s3":                       "s3",
 	"s3control":                "s3",
 	"s3tables":                 "s3tables",
