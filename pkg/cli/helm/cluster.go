@@ -27,6 +27,7 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/engine"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
@@ -254,6 +255,9 @@ type Interface interface {
 	// InstallRadius installs Radius on the cluster, based on the specified Kubernetes context.
 	InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
+	// CheckRadiusUninstall runs the read-only guards that UninstallRadius runs before it changes the cluster. Callers
+	// run it after confirmation and before any destructive step of their own, such as deleting environments.
+	CheckRadiusUninstall(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 	// UninstallRadius uninstalls Radius and its dependencies. A missing Radius release is not an error.
 	UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
@@ -564,11 +568,8 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 	if err != nil {
 		return err
 	}
-	certManager, err := i.certManagerUninstallCandidate(clusterOptions.CertManager.ChartOptions, kubeContext)
+	certManager, err := i.checkRadiusUninstall(ctx, clusterOptions, kubeContext)
 	if err != nil {
-		return err
-	}
-	if err := i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "uninstall", nil); err != nil {
 		return err
 	}
 	removed := false
@@ -590,6 +591,30 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 		}
 	}
 	return nil
+}
+
+// CheckRadiusUninstall runs the read-only guards of UninstallRadius without changing the cluster.
+func (i *Impl) CheckRadiusUninstall(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
+	_, err = i.checkRadiusUninstall(ctx, clusterOptions, kubeContext)
+	return err
+}
+
+// checkRadiusUninstall is the shared read-only uninstall preflight. It rejects a pending rad-owned cert-manager
+// release and any unfinished certificate bootstrap or CA rotation, and returns the rad-owned cert-manager release, if
+// any. kubeContext must already be resolved.
+func (i *Impl) checkRadiusUninstall(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) (*releasev1.Release, error) {
+	certManager, err := i.certManagerUninstallCandidate(clusterOptions.CertManager.ChartOptions, kubeContext)
+	if err != nil {
+		return nil, err
+	}
+	if err := i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "uninstall", nil); err != nil {
+		return nil, err
+	}
+	return certManager, nil
 }
 
 // RadiusRemovedError reports a failed conditional delete after release removal
