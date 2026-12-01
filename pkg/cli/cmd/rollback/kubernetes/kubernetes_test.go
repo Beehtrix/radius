@@ -25,6 +25,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/helm"
 	"github.com/radius-project/radius/pkg/cli/output"
+	"github.com/radius-project/radius/test/k8sutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -393,6 +394,21 @@ func TestRunner_Run_ListRevisions(t *testing.T) {
 	}
 }
 
+func TestRunnerPinsRollbackContext(t *testing.T) {
+	config := k8sutil.IsolateKubeconfig(t)
+	clusters := map[string]string{"original": "https://a.invalid", "other": "https://b.invalid"}
+	k8sutil.WriteKubeconfig(t, config, "original", clusters)
+	ctrl := gomock.NewController(t)
+	client := helm.NewMockInterface(ctrl)
+	client.EXPECT().CheckRadiusInstall("original").DoAndReturn(func(string) (helm.InstallState, error) {
+		k8sutil.WriteKubeconfig(t, config, "other", clusters)
+		return helm.InstallState{RadiusInstalled: true}, nil
+	})
+	client.EXPECT().RollbackRadiusToRevision(gomock.Any(), "original", 2)
+	runner := Runner{Helm: client, Output: &output.MockOutput{}, Revision: 2}
+	require.NoError(t, runner.Run(t.Context()))
+}
+
 func TestRunner_ListRevisions_JSON(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -408,8 +424,8 @@ func TestRunner_ListRevisions_JSON(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
 			helmMock := helm.NewMockInterface(ctrl)
-			helmMock.EXPECT().CheckRadiusInstall("").Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "0.46.0"}, nil)
-			helmMock.EXPECT().GetRadiusRevisions(gomock.Any(), "").Return(tc.revisions, tc.err)
+			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "0.46.0"}, nil)
+			helmMock.EXPECT().GetRadiusRevisions(gomock.Any(), "test-context").Return(tc.revisions, tc.err)
 
 			var stdout, stderr bytes.Buffer
 			cmd, _ := NewCommand(&framework.Impl{
@@ -420,7 +436,7 @@ func TestRunner_ListRevisions_JSON(t *testing.T) {
 			cmd.SetErr(&stderr)
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
-			cmd.SetArgs([]string{"--list-revisions", "--output", "json"})
+			cmd.SetArgs([]string{"--list-revisions", "--output", "json", "--kubecontext", "test-context"})
 			err := cmd.ExecuteContext(t.Context())
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
